@@ -8,9 +8,11 @@ blueprint:
     override, are left alone. The end of a range never turns a light on.
 
     To turn lights on through this automation, call `automation.trigger` with
-    `variables: {room: <area ID>}` or `variables: {light: <entity ID>}`. While
-    this automation is off, ranges don't start and requests turn lights on
-    normally.
+    `variables: {room: <area ID>}` or `variables: {light: <entity ID>}`. Add
+    `enforce: true` to `variables` to instead turn off the light, or the
+    room's lights, that are in their off hours, even when manually controlled.
+    While this automation is off, ranges don't start, on-requests turn lights
+    on normally, and enforce requests turn nothing off.
   domain: automation
   homeassistant:
     min_version: "2026.11.0"
@@ -65,9 +67,9 @@ actions:
       starting: "{{ trigger.id is defined and trigger.id == 'start' }}"
       area: "{{ room | default('') }}"
       lamp: "{{ light | default('') }}"
-      # Lights whose range starts now (for the trigger) or includes now (for requests),
-      # except lights Adaptive Lighting marks as manually controlled.
-      skipped: >-
+      enforcing: "{{ enforce | default(false) | bool }}"
+      # At a range start, lights whose range starts now; for requests, lights whose range includes now.
+      due: >-
         {% set hm = now().strftime('%H:%M') %}
         {% set ns = namespace(lights=[]) %}
         {% for r in ranges %}
@@ -79,9 +81,12 @@ actions:
             {% set ns.lights = ns.lights + [r['light']] %}
           {% endif %}
         {% endfor %}
+        {{ ns.lights | unique | list }}
+      # `due`, except lights Adaptive Lighting marks as manually controlled.
+      skipped: >-
         {% set manual = integration_entities('adaptive_lighting') | map('state_attr', 'manual_control')
              | reject('none') | sum(start=[]) %}
-        {{ ns.lights | unique | reject('in', manual) | list }}
+        {{ due | reject('in', manual) | list }}
   - choose:
       - alias: Turn off lights whose range starts now
         conditions: "{{ starting }}"
@@ -101,6 +106,19 @@ actions:
         sequence:
           - stop: "Pass exactly one valid room (area ID) or available light (entity ID) in variables."
             error: true
+
+      - alias: Turn off a room's lights, or one light, in their off hours
+        conditions: "{{ enforcing }}"
+        sequence:
+          - variables:
+              lit: >-
+                {{ (area_entities(area) if area != '' else [lamp])
+                   | select('in', due) | select('is_state', 'on') | list }}
+          - if: "{{ lit | count > 0 }}"
+            then:
+              - action: light.turn_off
+                target:
+                  entity_id: "{{ lit }}"
 
       - alias: Turn on one light unless it's in its off hours
         conditions: "{{ lamp != '' }}"

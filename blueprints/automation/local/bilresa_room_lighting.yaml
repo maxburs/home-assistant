@@ -4,7 +4,9 @@ blueprint:
     Tap button 1 for lights on; tap button 2 for lights off. Hold button 1
     for full brightness and neutral white (4000 K). If a room profile has
     brightness adaptation off or a lamp on manual brightness, holding instead
-    resumes the profile without turning on lights that are off.
+    resumes the profile without turning on lights that are off. With a Lights
+    off policy, resuming also turns off the room's lights that are in their off
+    hours.
     Each lamp's override clears on its own off/on cycle.
 
     Use a Matter BILRESA dual button with event entity IDs ending in
@@ -34,8 +36,10 @@ blueprint:
       name: Lights off policy (optional)
       description: >-
         Select your "Lights off policy" automation. Tapping button 1 then skips
-        lights in their off hours. If that automation is off, the whole room
-        turns on.
+        lights in their off hours, and holding to resume Adaptive Lighting
+        turns them off, for example after full white. If that automation is
+        off, tapping button 1 turns the whole room on, and resuming turns
+        nothing off.
       default: ""
       selector: {entity: {filter: {domain: automation}}}
 
@@ -120,6 +124,16 @@ actions:
                 error: true
           - if: "{{ resume }}"
             then:
+              # First, so Adaptive Lighting doesn't adjust lights that are about to turn off.
+              - if: "{{ room_on_policy and is_state(room_on_policy, 'on') }}"
+                then:
+                  - action: automation.trigger
+                    target:
+                      entity_id: "{{ room_on_policy }}"
+                    data:
+                      variables:
+                        room: "{{ room_id }}"
+                        enforce: true
               - if: "{{ disabled | count > 0 }}"
                 then:
                   - action: switch.turn_on

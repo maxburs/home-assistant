@@ -67,9 +67,11 @@ can also delete its old files under `/config/blueprints/template/` or
 - **During the range**, BILRESA's room-on tap skips the light, along with any
   Home Assistant light group in the room that contains it. Room-off and the
   full-white hold still target the whole room, so the hold turns the light on.
-  If the light is in an Adaptive Lighting profile, it then stays on until you
-  turn it off; otherwise it also turns off at its next range start. Turning
-  Adaptive Lighting off doesn't exempt a light.
+  Holding to resume Adaptive Lighting turns it off again, along with any other
+  room light in its off hours, even manually controlled ones. Otherwise, a
+  light in an Adaptive Lighting profile stays on until you turn it off, and any
+  other light also turns off at its next range start. Turning Adaptive Lighting
+  off doesn't exempt a light.
 - **When the range ends**, nothing turns on.
 
 Ranges apply every day, can cross midnight, and are checked to the minute. Equal
@@ -79,10 +81,10 @@ one row. Editing the list doesn't turn anything off until the next range starts.
 Dashboard, voice, scenes and other direct commands bypass the policy. Hue rooms
 and zones aren't checked for members, so if one is in the room, room-on turns it
 on, including any member in its off hours. Turning the Lights off policy
-automation off pauses it: ranges don't start, and buttons turn lights on
-normally.
+automation off pauses it: ranges don't start, buttons turn lights on normally,
+and resuming Adaptive Lighting turns nothing off.
 
-## Turn lights on from another automation
+## Use the policy from another automation
 
 A future button can turn on a light or room through the policy. Pass exactly one
 of `light` (an entity ID) or `room` (an area ID such as `living_room`, not its
@@ -96,6 +98,10 @@ display name). Anything else stops with an error and turns nothing on:
     variables:
       light: light.shelf
 ```
+
+To turn lights off instead, add `enforce: true` to `variables`. The policy then
+turns off the light, or each of the room's lights, that's in its off hours, even
+if it's manually controlled. The resume hold does this for its room.
 
 ## Development
 

@@ -240,6 +240,19 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.al_calls, [("switch.turn_on", {"entity_id": [DIMMER]}), apply])
         self.assertEqual(self.calls, [])
 
+    async def test_resuming_turns_off_the_rooms_lights_in_their_off_hours(self):
+        await self.at("19:00")
+        self.set_profile(manual=[SHELF, CEILING])  # e.g. after a full-white hold
+        await self.hold()
+        # Even the overridden shelf. The orb is in another room, and the ceiling's range is over.
+        self.assertEqual(self.calls, [("turn_off", [SHELF])])
+        await self.request(light=ORB, enforce=True)
+        self.assertEqual(self.calls[-1], ("turn_off", [ORB]))
+        await self.hass.services.async_call("automation", "turn_off", {"entity_id": POLICY}, blocking=True)
+        self.hass.states.async_set(SHELF, "on")
+        await self.hold()
+        self.assertEqual(len(self.calls), 2)  # a paused policy turns nothing off
+
     async def test_hold_does_nothing_in_a_room_without_a_profile(self):
         devices = device_registry.async_get(self.hass)
         profile_device = entity_registry.async_get(self.hass).async_get(PROFILE).device_id
