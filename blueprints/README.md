@@ -6,7 +6,8 @@ on it:
 - **BILRESA room lighting**
   ([blueprint](./automation/local/bilresa_room_lighting.yaml)): tap button 1
   to turn a room on and button 2 to turn it off. Hold button 1 for full
-  brightness, and hold it again to resume Adaptive Lighting.
+  brightness, and hold it again to resume Adaptive Lighting. Hold button 2 for
+  night light.
 - **Lights off policy**
   ([blueprint](./automation/local/lights_off_policy.yaml)): a list of lights,
   each with its off hours: when they start, the light turns off, and until they
@@ -51,7 +52,7 @@ on it:
 
 3. For each room, create one automation from **BILRESA room lighting**. Select
    the room's remotes and, under **Lights off policy**, the automation from
-   step 2.
+   step 2. To use night light, also select the room's **Night lights**.
 
 The hold finds a room's Adaptive Lighting profiles through their devices, so
 assign each profile's device to the room of its lights, and keep each profile
@@ -70,23 +71,32 @@ To change the lights or hours later, edit the list and save.
   *overridden* (Adaptive Lighting's "manual control"): Adaptive Lighting leaves
   each one alone until it turns off or you resume.
 - If a room profile is off or a lit light is overridden, for example after full
-  brightness, holding button 1 **resumes** instead: Adaptive Lighting adjusts
-  the room again, and with a Lights off policy, lights in their off hours turn
-  off, even overridden ones.
+  brightness or night light, holding button 1 **resumes** instead: with a
+  Lights off policy, lights in their off hours turn off, even overridden ones,
+  and Adaptive Lighting adjusts the remaining lit lights.
+- **Hold button 2** for **night light**: the room's night lights go red at
+  their lowest brightness and are overridden, like full brightness, and its
+  other lights turn off. Lights that can't show color dim to their warmest
+  white instead, just dim, or just turn on. Holding button 2 again sets night
+  light again; without night lights selected, it does nothing. Tapping button
+  1 turns the room on as usual but leaves the night lights as they are; to
+  leave night light, resume or turn the room off.
 
 Overrides end when Home Assistant restarts, since Adaptive Lighting doesn't
-keep them. Holding button 2 does nothing.
+keep them.
 
 ### Off hours
 
 - **When a light's off hours start**, it turns off if it's on, unless it's
   overridden.
 - **During its off hours**, tapping button 1 skips the light, along with any
-  Home Assistant light group in the room that contains it. Full brightness
-  still turns it on and overrides it, so it stays on until you turn it off or
-  resume. Resuming during its off hours turns it off; otherwise it turns off
-  when they next start, like any light that isn't overridden. A light outside
-  Adaptive Lighting, or in a profile that's off, can't be overridden.
+  Home Assistant light group in the room that contains it. Full brightness and
+  night light still turn it on and override it, so it stays on, even past the
+  next start of its off hours, until you turn it off or resume. Resuming during
+  its off hours turns it off; resuming outside them clears the override, so it
+  turns off when they next start. A light outside Adaptive Lighting, or in a
+  profile that's off, can't be overridden, so it turns off when its off hours
+  next start.
 - **When its off hours end**, nothing turns on.
 
 Off hours apply every day, can cross midnight, and are checked to the minute.

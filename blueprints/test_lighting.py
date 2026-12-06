@@ -23,6 +23,7 @@ import homeassistant.util.dt as dt_util
 ROOT = Path(__file__).resolve().parent
 ROOM = "living_room"
 SHELF, CEILING, INDICATOR, GROUP = "light.shelf", "light.ceiling", "light.indicator", "light.room_group"
+LAMP, FLOOR = "light.color_lamp", "light.floor_lamp"  # only some tests add these
 ORB = "light.bedroom_orb"
 POLICY = "automation.lights_off"
 PROFILE, OTHER_SWITCH = "switch.room_profile", "switch.room_adapt_brightness"
@@ -100,7 +101,8 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
                 "path": "local/lights_off_policy.yaml", "input": {"ranges": RANGES}}},
             {"id": "room_button", "alias": "Room button", "use_blueprint": {
                 "path": "local/bilresa_room_lighting.yaml",
-                "input": {"remote": remotes, "room": ROOM, "lights_off_policy": POLICY}}},
+                "input": {"remote": remotes, "room": ROOM, "lights_off_policy": POLICY,
+                          "night_lights": [SHELF, CEILING, LAMP]}}},
         ]}
         for domain in ("homeassistant", "automation"):
             self.assertTrue(await setup.async_setup_component(h, domain, config))
@@ -175,8 +177,8 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
                                    {"event_type": event_type})
         await self.hass.async_block_till_done()
 
-    async def hold(self):
-        await self.press(1, "long_press")
+    async def hold(self, button=1):
+        await self.press(button, "long_press")
 
     async def test_range_start_turns_off_listed_lights(self):
         await self.at("17:59")
@@ -282,6 +284,29 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
             await self.hold()
         self.assertEqual((self.calls, self.al_calls), ([], []))
         self.assertIn("Stop script sequence: No Adaptive Lighting profile in this room", "\n".join(logs.output))
+
+    async def test_hold_button_2_sets_night_light(self):
+        self.hass.states.async_set(SHELF, "on", {"supported_color_modes": ["brightness"]})
+        self.hass.states.async_set(CEILING, "on", {"supported_color_modes": ["color_temp"],
+                                                   "min_color_temp_kelvin": 2700})
+        self.add_entity(LAMP)
+        self.hass.states.async_set(LAMP, "off", {"supported_color_modes": ["color_temp", "xy"]})
+        self.add_entity(FLOOR)
+        self.add_entity(GROUP)
+        self.hass.states.async_set(GROUP, "on", {"entity_id": [CEILING, FLOOR]})
+        entity_sources(self.hass)[GROUP] = {"domain": "group"}
+        await self.hold(2)
+        # Overridden first, so Adaptive Lighting leaves the night lights alone.
+        self.assertEqual(self.log[0], "adaptive_lighting.set_manual_control")
+        self.assertEqual(self.al_calls, [("adaptive_lighting.set_manual_control",
+                                          {"entity_id": [PROFILE], "manual_control": True})])
+        # Red where the light can show it, else its warmest white, else just dim. The group holding
+        # the ceiling stays on, and the configuration light is left alone.
+        self.assertEqual(self.calls, [("turn_on", [SHELF]), ("turn_on", [CEILING]), ("turn_on", [LAMP]),
+                                      ("turn_off", [FLOOR])])
+        self.assertEqual(self.light_data[:3], [{"brightness": 1},
+                                               {"brightness": 1, "color_temp_kelvin": 2700},
+                                               {"brightness": 1, "rgb_color": [255, 0, 0]}])
 
     async def test_invalid_request_turns_nothing_on(self):
         await self.request(room="nowhere")

@@ -5,8 +5,10 @@ blueprint:
     for full brightness: 100% and neutral white (4000 K), with the room's
     Adaptive Lighting lights overridden until each one turns off. If a room
     profile is off or a lit light is overridden, holding instead resumes:
-    Adaptive Lighting takes the room back, and with a Lights off policy, lights
-    in their off hours turn off.
+    Adaptive Lighting takes back the lit lights, and with a Lights off policy,
+    lights in their off hours turn off. Hold button 2 for night light: the
+    room's night lights go red at their lowest brightness, overridden like full
+    brightness, and its other lights turn off.
 
     Use Matter BILRESA dual buttons with their default event entity IDs, which
     end in `_button_1` and `_button_2`, plus any number Home Assistant adds for
@@ -38,11 +40,21 @@ blueprint:
         resuming turns them off.
       default: ""
       selector: {entity: {filter: {domain: automation}}}
+    night_lights:
+      name: Night lights (optional)
+      description: >-
+        Lights in this room that holding button 2 turns red at their lowest
+        brightness. Lights that can't show color dim to their warmest white
+        instead, just dim, or just turn on. Leave empty to make holding button
+        2 do nothing.
+      default: []
+      selector: {entity: {multiple: true, filter: {domain: light}}}
 
 mode: queued
 variables:
   room_id: !input room
   policy: !input lights_off_policy
+  night: !input night_lights
   # Home Assistant appends _2, _3, ... to entity IDs when several remotes share a name.
   button: "{{ trigger.entity_id | default('') | regex_findall('_button_([12])(?:_[0-9]+)?$') | first | default(0) | int }}"
 triggers:
@@ -68,6 +80,10 @@ actions:
       # Checked when the run starts, not when it's queued. The policy handles being turned off
       # itself, so any other state means it's missing.
       policy_ok: "{{ policy != '' and is_state(policy, ['on', 'off']) }}"
+      # Each room profile's main switch. Its other switches have no configuration attribute.
+      profiles: >-
+        {{ expand(integration_entities('adaptive_lighting') | select('in', area_entities(room_id)))
+           | selectattr('attributes.configuration', 'defined') | map(attribute='entity_id') | list }}
   - choose:
       - alias: Tap button 1 to turn the room on
         conditions: "{{ trigger.id == 'tap' and button == 1 }}"
@@ -99,11 +115,6 @@ actions:
       - alias: Hold button 1 for full brightness, or to resume
         conditions: "{{ trigger.id == 'hold' and button == 1 }}"
         sequence:
-          - variables:
-              # Each profile's main switch. Its other switches have no configuration attribute.
-              profiles: >-
-                {{ expand(integration_entities('adaptive_lighting') | select('in', area_entities(room_id)))
-                   | selectattr('attributes.configuration', 'defined') | map(attribute='entity_id') | list }}
           - if: "{{ profiles | count == 0 }}"
             then:
               - stop: "No Adaptive Lighting profile in this room, or Adaptive Lighting isn't loaded. Assign a profile's device to the room to use the hold."
@@ -155,3 +166,49 @@ actions:
                 data:
                   brightness_pct: 100
                   color_temp_kelvin: 4000
+
+      - alias: Hold button 2 for night light
+        conditions: "{{ trigger.id == 'hold' and button == 2 and night | count > 0 }}"
+        sequence:
+          # First, so Adaptive Lighting leaves the night lights alone. Turning the other lights off
+          # below clears their overrides.
+          - if: "{{ profiles | count > 0 }}"
+            then:
+              - action: adaptive_lighting.set_manual_control
+                data:
+                  entity_id: "{{ profiles }}"
+                  manual_control: true
+          - repeat:
+              for_each: "{{ night }}"
+              sequence:
+                # Home Assistant would turn red into a cool white on a light with only color
+                # temperature, so those get their warmest white.
+                - action: light.turn_on
+                  target:
+                    entity_id: "{{ repeat.item }}"
+                  data: >-
+                    {% set modes = state_attr(repeat.item, 'supported_color_modes') or [] %}
+                    {{ dict(brightness=1, rgb_color=[255, 0, 0])
+                         if modes | select('in', ['hs', 'xy', 'rgb', 'rgbw', 'rgbww']) | list
+                       else dict(brightness=1, color_temp_kelvin=state_attr(repeat.item, 'min_color_temp_kelvin'))
+                         if 'color_temp' in modes
+                       else dict(brightness=1) }}
+          - variables:
+              room_lights: "{{ area_entities(room_id) | select('match', '^light[.]') | list }}"
+              # Keep Home Assistant light groups that contain a night light, so turning them off
+              # doesn't turn it off too.
+              keep: >-
+                {% set ns = namespace(out=night) %}
+                {% for l in room_lights if expand(l) | map(attribute='entity_id') | select('in', night) | list %}
+                  {% set ns.out = ns.out + [l] %}
+                {% endfor %}
+                {{ ns.out }}
+          - if: "{{ room_lights | reject('in', keep) | reject('is_hidden_entity') | list | count > 0 }}"
+            then:
+              # homeassistant.turn_off resolves the room minus `keep` the way tapping button 2
+              # resolves it, then turns off only those lights, so Adaptive Lighting clears only
+              # their overrides.
+              - action: homeassistant.turn_off
+                target: >-
+                  {{ {'area_id': room_id, 'exclude': {'entity_id':
+                       area_entities(room_id) | reject('match', '^light[.]') | list + keep}} }}
