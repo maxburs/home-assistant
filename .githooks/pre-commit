@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stops the commit if any file isn't formatted. Set it up once per clone with:
+#   git config core.hooksPath .githooks
+# Skip it for one commit with `git commit --no-verify`.
+
+nix run --no-warn-dirty .#format -- --check || {
+  echo 'Some files need formatting: run `nix run .#format`, then stage the changes.' >&2
+  exit 1
+}

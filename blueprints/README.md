@@ -29,7 +29,7 @@ on it:
    3. In 1Password, save it as an **API Credential** item named
       `Home Assistant (ha-yellow)`, with the token in the **credential** field.
 
-   Then, from the repo root, run `nu blueprints/upload.nu`. The uploader
+   Then, from the repo, run `nix run .#upload`. The uploader
    copies the blueprint files to `/config/blueprints/` over SSH, using the
    `ha-yellow` alias from dotfiles'
    [ssh-config](https://github.com/maxburs/dotfiles/blob/master/ssh-config),
@@ -137,16 +137,12 @@ adjusts lights that are on, skips them.
 
 ## Development
 
-From the repo root:
+`nix run .#check` runs these tests along with the repo's other checks (see the
+[repo README](../README.md)). To run just these, from the repo root:
 
 ```sh
 nix develop --command uv run --script blueprints/test_lighting.py
 ```
-
-The repo's [flake](../flake.nix) provides `uv` and Python 3.14, pinned in
-`flake.lock`, and stops `uv` from downloading another Python. Nix reads the
-flake from Git, so commit or `git add` changes to `flake.nix` and `flake.lock`
-first. To update the pins, run `nix flake update`.
 
 The test script declares its Home Assistant version inline. Tests load the
 blueprints in a temporary HA configuration, advance a simulated clock, change
