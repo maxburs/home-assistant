@@ -39,7 +39,7 @@ blueprint:
         lights in their off hours. Full brightness still turns them on, and
         resuming turns them off.
       default: ""
-      selector: {entity: {filter: {domain: automation}}}
+      selector: { entity: { filter: { domain: automation } } }
     night_lights:
       name: Night lights (optional)
       description: >-
@@ -48,7 +48,7 @@ blueprint:
         instead, just dim, or just turn on. Leave empty to make holding button
         2 do nothing.
       default: []
-      selector: {entity: {multiple: true, filter: {domain: light}}}
+      selector: { entity: { multiple: true, filter: { domain: light } } }
 
 mode: queued
 variables:

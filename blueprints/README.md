@@ -40,12 +40,13 @@ on it:
    1Password asks you to approve the first upload in each terminal window,
    with Touch ID or your password. It asks again after 10 minutes without a
    1Password command in that window, or after 12 hours.
+
 2. In **Settings → Automations & scenes → Blueprints**, create an automation
    from **Lights off policy**. Add a row for each light, then save:
 
-   | Light | Off from | Off until |
-   |---|---|---|
-   | Shelf light | 18:00 | 07:00 |
+   | Light       | Off from | Off until |
+   | ----------- | -------- | --------- |
+   | Shelf light | 18:00    | 07:00     |
 
    List individual lights rather than light groups: tapping button 1 still
    turns on a listed group's members.
@@ -68,7 +69,7 @@ To change the lights or hours later, edit the list and save.
   **Tap button 2** to turn the whole room off.
 - **Hold button 1** for **full brightness**: the room's lights go to 100% and
   neutral white (4000 K), and the lights in its Adaptive Lighting profiles stay
-  *overridden* (Adaptive Lighting's "manual control"): Adaptive Lighting leaves
+  _overridden_ (Adaptive Lighting's "manual control"): Adaptive Lighting leaves
   each one alone until it turns off or you resume.
 - If a room profile is off or a lit light is overridden, for example after full
   brightness or night light, holding button 1 **resumes** instead: with a
@@ -123,7 +124,7 @@ stops with an error and turns nothing on:
 ```yaml
 - action: automation.trigger
   target:
-    entity_id: automation.lights_off_policy  # use your automation's entity ID
+    entity_id: automation.lights_off_policy # use your automation's entity ID
   data:
     variables:
       room: living_room
