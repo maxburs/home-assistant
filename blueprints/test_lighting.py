@@ -25,9 +25,10 @@ ROOM = "living_room"
 SHELF, CEILING, INDICATOR, GROUP = "light.shelf", "light.ceiling", "light.indicator", "light.room_group"
 ORB = "light.bedroom_orb"
 POLICY = "automation.lights_off"
-PROFILE, DIMMER = "switch.room_profile", "switch.room_adapt_brightness"
+PROFILE, OTHER_SWITCH = "switch.room_profile", "switch.room_adapt_brightness"
 # HA appends a number when several remotes share a name, as with a second BILRESA.
 REMOTE_BUTTON = "event.bilresa_dual_button_button_{}_3"
+SECOND_REMOTE_BUTTON = "event.bilresa_dual_button_button_{}_4"
 RANGES = [
     {"light": SHELF, "from": "18:00:00", "until": "07:00:00"},
     {"light": CEILING, "from": "18:01:00", "until": "18:02:00"},  # starts the very next minute
@@ -60,30 +61,38 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
         self.add_entity(ORB, area="bedroom")
         self.add_entity(CEILING)
         self.add_entity(INDICATOR, category=EntityCategory.CONFIG)
-        await self.add_profile(PROFILE, DIMMER)
-        remote = await self.add_device("matter", "BILRESA")
-        for button in (1, 2):
-            self.add_entity(REMOTE_BUTTON.format(button), device=remote, area=None)
-            h.states.async_set(REMOTE_BUTTON.format(button), "2026-01-01T00:00:00+00:00")
+        await self.add_profile(PROFILE, OTHER_SWITCH)
+        remotes = []
+        for name, button_id in (("BILRESA", REMOTE_BUTTON), ("BILRESA 2", SECOND_REMOTE_BUTTON)):
+            remote = await self.add_device("matter", name)
+            remotes.append(remote.id)
+            for button in (1, 2):
+                self.add_entity(button_id.format(button), device=remote, area=None)
+                h.states.async_set(button_id.format(button), "2026-01-01T00:00:00+00:00")
 
-        self.calls, self.light_data, self.al_calls = [], [], []
+        # Service calls: to lights with their targets and data, to Adaptive Lighting with their
+        # data, and the order of all of them.
+        self.calls, self.light_data, self.al_calls, self.log = [], [], [], []
+        self.report_delay = 0  # seconds before a light reports its new state, as Matter lights can take
 
         @callback
         def light_action(call):
             self.calls.append((call.service, call.data["entity_id"] if "entity_id" in call.data else call.data["area_id"]))
             self.light_data.append({k: v for k, v in call.data.items() if k not in ("entity_id", "area_id")})
+            self.log.append(f"light.{call.service}")
             for lamp in call.data.get("entity_id", []):
-                h.states.async_set(lamp, "on" if call.service == "turn_on" else "off")
+                state = "on" if call.service == "turn_on" else "off"
+                h.loop.call_later(self.report_delay, h.states.async_set, lamp, state)
 
         @callback
         def al_action(call):
             self.al_calls.append((f"{call.domain}.{call.service}", dict(call.data)))
+            self.log.append(f"{call.domain}.{call.service}")
 
         for action in ("turn_on", "turn_off"):
             h.services.async_register("light", action, light_action,
                                       cv.make_entity_service_schema({}, extra=probatio.ALLOW_EXTRA))
-        for domain, action in (("adaptive_lighting", "set_manual_control"),
-                               ("adaptive_lighting", "apply"), ("switch", "turn_on")):
+        for domain, action in (("adaptive_lighting", "set_manual_control"), ("switch", "turn_on")):
             h.services.async_register(domain, action, al_action)
 
         config = {"automation": [
@@ -91,7 +100,7 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
                 "path": "local/lights_off_policy.yaml", "input": {"ranges": RANGES}}},
             {"id": "room_button", "alias": "Room button", "use_blueprint": {
                 "path": "local/bilresa_room_lighting.yaml",
-                "input": {"remote": remote.id, "room": ROOM, "room_on_policy": POLICY}}},
+                "input": {"remote": remotes, "room": ROOM, "lights_off_policy": POLICY}}},
         ]}
         for domain in ("homeassistant", "automation"):
             self.assertTrue(await setup.async_setup_component(h, domain, config))
@@ -123,25 +132,21 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
         device = devices.async_get_or_create(config_entry_id=entry.entry_id, identifiers={(domain, name)}, name=name)
         return devices.async_update_device(device.id, area_id=area)
 
-    async def add_profile(self, profile, dimmer, **attrs):
+    async def add_profile(self, profile, other_switch):
         """Simulate an Adaptive Lighting profile device assigned to the room."""
         device = await self.add_device("adaptive_lighting", profile, area=ROOM)
-        for entity_id in (profile, dimmer):
+        for entity_id in (profile, other_switch):
             self.add_entity(entity_id, device=device, area=None)
             entity_sources(self.hass)[entity_id] = {"domain": "adaptive_lighting"}
-        self.set_profile(profile, dimmer, **attrs)
+        self.hass.states.async_set(other_switch, "on")  # like Adapt Brightness: no configuration
+        self.set_profile(profile)
 
-    def set_profile(self, profile=PROFILE, dimmer=DIMMER, *, state="on", dimmer_state="on",
-                    manual=(), brightness=None, mode=None, lights=None):
-        config = {"take_over_control_mode": mode} if mode else {}
-        if lights is not None:
-            config["lights"] = lights
-        attrs = {"configuration": config}
+    def set_profile(self, profile=PROFILE, *, state="on", manual=()):
+        """Set a profile's switch the way Adaptive Lighting does, with overrides only while on."""
+        attrs = {"configuration": {}}
         if state == "on":
-            attrs |= {"manual_control": list(manual),
-                      "manual_control_brightness": list(manual if brightness is None else brightness)}
+            attrs["manual_control"] = list(manual)
         self.hass.states.async_set(profile, state, attrs)
-        self.hass.states.async_set(dimmer, dimmer_state, {"icon": "mdi:brightness-4"})
 
     async def at(self, hhmm, day=0):
         """Advance the clock and run HA's due time listeners, like its test helper does."""
@@ -165,8 +170,8 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
             "automation", "trigger", {"entity_id": POLICY, "variables": variables}, blocking=True)
         await self.hass.async_block_till_done()
 
-    async def press(self, button, event_type="multi_press_1"):
-        self.hass.states.async_set(REMOTE_BUTTON.format(button), dt_util.utcnow().isoformat(),
+    async def press(self, button, event_type="multi_press_1", remote=REMOTE_BUTTON):
+        self.hass.states.async_set(remote.format(button), dt_util.utcnow().isoformat(),
                                    {"event_type": event_type})
         await self.hass.async_block_till_done()
 
@@ -182,71 +187,87 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
         await self.at("07:00", day=1)
         self.assertEqual(len(self.calls), 2)  # ending never wakes a bulb
 
-    async def test_requests_skip_lights_in_range_like_a_normal_room_on(self):
+    async def test_room_requests_skip_lights_in_their_off_hours(self):
         self.add_entity(GROUP)
         self.hass.states.async_set(GROUP, "on", {"entity_id": [SHELF, CEILING]})
         entity_sources(self.hass)[GROUP] = {"domain": "group"}
         await self.at("19:00")
-        await self.request(light=SHELF)
-        await self.request(light=ORB)
         await self.request(room=ROOM)
         # The configuration light and the group holding the shelf stay off.
         self.assertEqual(self.calls, [("turn_on", [CEILING])])
         await self.at("02:00", day=1)
-        await self.request(light=SHELF)
-        self.assertEqual(len(self.calls), 1)  # the range crosses midnight
+        await self.request(room=ROOM)
+        self.assertEqual(self.calls[-1], ("turn_on", [CEILING]))  # the off hours cross midnight
         await self.at("07:00", day=1)
         await self.request(room=ROOM)
-        self.assertEqual(self.calls[-1], ("turn_on", [ROOM]))
+        self.assertEqual(self.calls[-1], ("turn_on", [CEILING, GROUP, SHELF]))
 
-    async def test_policy_spares_manually_controlled_lights_only(self):
-        self.set_profile(lights=[SHELF], manual=[SHELF])  # e.g. after a full-white hold
+    async def test_overrides_only_spare_lights_when_their_off_hours_start(self):
+        self.set_profile(manual=[SHELF])  # e.g. after full brightness
         await self.at("18:00")
-        self.assertNotIn(SHELF, self.lights("turn_off"))
-        self.assertIn(ORB, self.lights("turn_off"))
-        self.set_profile(state="off", lights=[SHELF])  # turning Adaptive Lighting off doesn't exempt it
-        await self.request(light=SHELF)
+        self.assertEqual(self.lights("turn_off"), [ORB])
+        # Room requests still skip it, for example once it's off but kept its override.
+        self.hass.states.async_set(SHELF, "off")
+        await self.request(room=ROOM)
         self.assertNotIn(SHELF, self.lights("turn_on"))
 
-    async def test_room_button_uses_policy_for_on_only(self):
+    async def test_room_buttons_turn_the_room_on_through_the_policy_and_off_directly(self):
         await self.at("19:00")
         for button in (1, 2):
             await self.press(button)
         self.assertEqual(self.calls, [("turn_on", [CEILING]), ("turn_off", [ROOM])])
         await self.hass.services.async_call("automation", "turn_off", {"entity_id": POLICY}, blocking=True)
-        await self.press(1)
-        self.assertEqual(self.calls[-1], ("turn_on", [ROOM]))  # falls back to the whole room
-        await self.request(light=SHELF)
-        self.assertEqual(self.calls[-1], ("turn_on", [SHELF]))  # other callers are paused too
+        await self.press(1, remote=SECOND_REMOTE_BUTTON)  # the room's other remote
+        self.assertEqual(self.calls[-1], ("turn_on", [CEILING, SHELF]))  # a paused policy turns on the whole room
 
-    async def test_hold_sets_the_room_to_full_white(self):
+    async def test_missing_policy_turns_the_whole_room_on_and_reports_an_error(self):
+        entity_registry.async_get(self.hass).async_update_entity(POLICY, new_entity_id="automation.renamed")
+        await self.hass.async_block_till_done()
+        with self.assertLogs("homeassistant.components.automation.room_button", "INFO") as logs:
+            await self.press(1)
+            await self.press(2)  # doesn't use the policy, so no error
+        self.assertEqual(self.calls, [("turn_on", [ROOM]), ("turn_off", [ROOM])])
+        errors = [line for line in logs.output if "Error script sequence" in line]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("The selected Lights off policy automation is missing", errors[0])
+
+    async def test_hold_sets_full_brightness(self):
         await self.hold()
         self.assertEqual(self.al_calls, [("adaptive_lighting.set_manual_control",
                                           {"entity_id": [PROFILE], "manual_control": True})])
         self.assertEqual(self.calls, [("turn_on", [ROOM])])
         self.assertEqual(self.light_data, [{"brightness_pct": 100, "color_temp_kelvin": 4000}])
 
-    async def test_hold_resumes_overridden_or_disabled_adaptation(self):
-        apply = ("adaptive_lighting.apply", {"entity_id": [PROFILE], "adapt_brightness": True,
-                                             "adapt_color": False, "turn_on_lights": False})
+    async def test_hold_resumes_a_paused_profile_or_lit_overrides(self):
+        await self.add_profile("switch.other_profile", "switch.other_adapt_brightness")
         self.set_profile(manual=[CEILING])
         await self.hold()
+        # The other profile has no overrides, so it's left alone.
         self.assertEqual(self.al_calls, [("adaptive_lighting.set_manual_control",
-                                          {"entity_id": PROFILE, "lights": [CEILING], "manual_control": False}),
-                                         apply])
-        self.al_calls.clear()
-        self.set_profile(dimmer_state="off")
+                                          {"entity_id": [PROFILE], "manual_control": False})])
+        self.set_profile(state="off")
         await self.hold()
-        self.assertEqual(self.al_calls, [("switch.turn_on", {"entity_id": [DIMMER]}), apply])
+        self.assertEqual(self.al_calls[1:], [("switch.turn_on", {"entity_id": [PROFILE]})])
         self.assertEqual(self.calls, [])
+        # An override on a light that's off doesn't count, so the hold sets full brightness.
+        self.set_profile(manual=[CEILING])
+        self.hass.states.async_set(CEILING, "off")
+        await self.hold()
+        self.assertEqual(self.calls, [("turn_on", [ROOM])])
 
     async def test_resuming_turns_off_the_rooms_lights_in_their_off_hours(self):
         await self.at("19:00")
-        self.set_profile(manual=[SHELF, CEILING])  # e.g. after a full-white hold
+        self.set_profile(manual=[SHELF, CEILING])  # e.g. after full brightness
+        self.report_delay = 0.05
+        event.async_track_state_change_event(
+            self.hass, [SHELF], callback(lambda e: self.log.append(f"{SHELF} {e.data['new_state'].state}")))
         await self.hold()
-        # Even the overridden shelf. The orb is in another room, and the ceiling's range is over.
+        # Even the overridden shelf. The orb is in another room, and the ceiling's off hours are over.
         self.assertEqual(self.calls, [("turn_off", [SHELF])])
-        await self.request(light=ORB, enforce=True)
+        # Adaptive Lighting resumes only once the shelf reports off; it would turn back on a light
+        # still reported as on.
+        self.assertEqual(self.log, ["light.turn_off", f"{SHELF} off", "adaptive_lighting.set_manual_control"])
+        await self.request(room="bedroom", enforce=True)
         self.assertEqual(self.calls[-1], ("turn_off", [ORB]))
         await self.hass.services.async_call("automation", "turn_off", {"entity_id": POLICY}, blocking=True)
         self.hass.states.async_set(SHELF, "on")
@@ -263,7 +284,7 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Stop script sequence: No Adaptive Lighting profile in this room", "\n".join(logs.output))
 
     async def test_invalid_request_turns_nothing_on(self):
-        await self.request(light=SHELF, room=ROOM)
+        await self.request(room="nowhere")
         await self.request()
         self.assertEqual(self.calls, [])
 

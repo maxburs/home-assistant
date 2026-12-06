@@ -1,18 +1,17 @@
 blueprint:
   name: Lights off policy
   description: >-
-    Keep listed lights off during their off hours, every day. When a light's
-    range starts, it turns off if it's on. Buttons that turn lights on through
-    this automation skip lights inside their range. Lights that Adaptive
-    Lighting marks as manually controlled, for example after a full-white
-    override, are left alone. The end of a range never turns a light on.
+    Turn listed lights off when their off hours start, every day, and keep room
+    requests from turning them on during those hours. A light that's overridden
+    (marked as manually controlled by Adaptive Lighting) isn't turned off when
+    its off hours start. The end of the off hours never turns a light on.
 
-    To turn lights on through this automation, call `automation.trigger` with
-    `variables: {room: <area ID>}` or `variables: {light: <entity ID>}`. Add
-    `enforce: true` to `variables` to instead turn off the light, or the
-    room's lights, that are in their off hours, even when manually controlled.
-    While this automation is off, ranges don't start, on-requests turn lights
-    on normally, and enforce requests turn nothing off.
+    To turn a room on through this automation, call `automation.trigger` with
+    `variables: {room: <area ID>}`. Add `enforce: true` to `variables` to
+    instead turn off the room's lights that are in their off hours, even
+    overridden ones, and wait up to 5 seconds for them to report off. While
+    this automation is off, off hours don't start, room requests turn the whole
+    room on, and enforce requests turn nothing off.
   domain: automation
   homeassistant:
     min_version: "2026.11.0"
@@ -20,8 +19,8 @@ blueprint:
     ranges:
       name: Lights and off hours
       description: >-
-        Ranges can cross midnight. Add more than one row for a light to give it
-        more than one range.
+        Off hours can cross midnight, and equal times mean all day. Add more
+        than one row for a light to give it more than one period.
       selector:
         object:
           multiple: true
@@ -50,7 +49,7 @@ trigger_variables:
   ranges: !input ranges
 triggers:
   # A template trigger fires only when it becomes true. Splitting even and odd
-  # minutes catches ranges that start in consecutive minutes.
+  # minutes catches off hours that start in consecutive minutes.
   - trigger: template
     id: start
     value_template: >-
@@ -66,9 +65,8 @@ actions:
   - variables:
       starting: "{{ trigger.id is defined and trigger.id == 'start' }}"
       area: "{{ room | default('') }}"
-      lamp: "{{ light | default('') }}"
       enforcing: "{{ enforce | default(false) | bool }}"
-      # At a range start, lights whose range starts now; for requests, lights whose range includes now.
+      # Lights whose off hours start now (when they start) or include now (for requests).
       due: >-
         {% set hm = now().strftime('%H:%M') %}
         {% set ns = namespace(lights=[]) %}
@@ -82,77 +80,60 @@ actions:
           {% endif %}
         {% endfor %}
         {{ ns.lights | unique | list }}
-      # `due`, except lights Adaptive Lighting marks as manually controlled.
-      skipped: >-
-        {% set manual = integration_entities('adaptive_lighting') | map('state_attr', 'manual_control')
-             | reject('none') | sum(start=[]) %}
-        {{ due | reject('in', manual) | list }}
   - choose:
-      - alias: Turn off lights whose range starts now
+      - alias: Turn off lights whose off hours start now
         conditions: "{{ starting }}"
         sequence:
           - variables:
-              lit: "{{ skipped | select('is_state', 'on') | list }}"
+              # Except overridden lights, which Adaptive Lighting marks as manually controlled.
+              lit: >-
+                {% set manual = integration_entities('adaptive_lighting') | map('state_attr', 'manual_control')
+                     | reject('none') | sum(start=[]) %}
+                {{ due | reject('in', manual) | select('is_state', 'on') | list }}
           - if: "{{ lit | count > 0 }}"
             then:
               - action: light.turn_off
                 target:
                   entity_id: "{{ lit }}"
 
-      - alias: Reject a request without exactly one valid room or light
-        conditions: >-
-          {{ (area != '') == (lamp != '') or (area != '' and area not in areas())
-             or (lamp != '' and (lamp is not string or not lamp.startswith('light.') or not has_value(lamp))) }}
+      - alias: Reject a request without a valid room
+        conditions: "{{ area not in areas() }}"
         sequence:
-          - stop: "Pass exactly one valid room (area ID) or available light (entity ID) in variables."
+          - stop: "Pass a room's area ID in variables, for example {room: living_room}."
             error: true
 
-      - alias: Turn off a room's lights, or one light, in their off hours
+      - alias: Turn off the room's lights that are in their off hours
         conditions: "{{ enforcing }}"
         sequence:
           - variables:
-              lit: >-
-                {{ (area_entities(area) if area != '' else [lamp])
-                   | select('in', due) | select('is_state', 'on') | list }}
-          - if: "{{ lit | count > 0 }}"
+              # Even ones reported off: a light that was just turned on may not have said so yet.
+              targets: "{{ area_entities(area) | select('in', due) | list }}"
+          - if: "{{ targets | count > 0 }}"
             then:
               - action: light.turn_off
                 target:
-                  entity_id: "{{ lit }}"
-
-      - alias: Turn on one light unless it's in its off hours
-        conditions: "{{ lamp != '' }}"
-        sequence:
-          - if: "{{ lamp in skipped }}"
-            then:
-              - stop: "This light is in its off hours."
-          - action: light.turn_on
-            target:
-              entity_id: "{{ lamp }}"
+                  entity_id: "{{ targets }}"
+              # So a caller that adjusts lights next, like Adaptive Lighting, skips them.
+              - wait_template: "{{ targets | select('is_state', 'on') | list | count == 0 }}"
+                timeout: 5
 
     default:
-      - alias: Turn on a room, skipping lights in their off hours
+      - alias: Turn the room on, skipping lights in their off hours
         variables:
           room_lights: "{{ area_entities(area) | select('match', '^light[.]') | list }}"
-          # Also hold back Home Assistant light groups that contain a skipped light.
+          # Also hold back Home Assistant light groups that contain one of those lights.
           held: >-
             {% set ns = namespace(out=[]) %}
-            {% for l in room_lights if expand(l) | map(attribute='entity_id') | select('in', skipped) | list %}
+            {% for l in room_lights if expand(l) | map(attribute='entity_id') | select('in', due) | list %}
               {% set ns.out = ns.out + [l] %}
             {% endfor %}
             {{ ns.out }}
-      - if: "{{ not held }}"
+      - if: "{{ room_lights | reject('in', held) | reject('is_hidden_entity') | list | count > 0 }}"
         then:
-          - action: light.turn_on
-            target:
-              area_id: "{{ area }}"
-        else:
-          - if: "{{ room_lights | reject('in', held) | reject('is_hidden_entity') | list | count > 0 }}"
-            then:
-              # Adaptive Lighting ignores target exclusions and could still turn a held light on.
-              # homeassistant.turn_on resolves the room the way Core does (skipping configuration
-              # and hidden entities), then calls light.turn_on with only the resulting lights.
-              - action: homeassistant.turn_on
-                target: >-
-                  {{ {'area_id': area, 'exclude': {'entity_id':
-                       area_entities(area) | reject('match', '^light[.]') | list + held}} }}
+          # Adaptive Lighting ignores target exclusions and could still turn a held light on.
+          # homeassistant.turn_on resolves the room the way Core does (skipping configuration
+          # and hidden entities), then calls light.turn_on with only the resulting lights.
+          - action: homeassistant.turn_on
+            target: >-
+              {{ {'area_id': area, 'exclude': {'entity_id':
+                   area_entities(area) | reject('match', '^light[.]') | list + held}} }}

@@ -5,12 +5,13 @@ on it:
 
 - **BILRESA room lighting**
   ([blueprint](./automation/local/bilresa_room_lighting.yaml)): tap button 1
-  to turn a room on and button 2 to turn it off. Hold button 1 for full white,
-  and hold again to resume adaptive lighting.
+  to turn a room on and button 2 to turn it off. Hold button 1 for full
+  brightness, and hold it again to resume Adaptive Lighting.
 - **Lights off policy**
   ([blueprint](./automation/local/lights_off_policy.yaml)): a list of lights,
-  each with the time it turns off and the time it's allowed back on. It works
-  for any light, whether or not it uses Adaptive Lighting.
+  each with its off hours: when they start, the light turns off, and until they
+  end, turning its room on skips it. It works for any light, whether or not it
+  uses Adaptive Lighting.
 
 ## Set up
 
@@ -45,8 +46,12 @@ on it:
    |---|---|---|
    | Shelf light | 18:00 | 07:00 |
 
-3. In each room's BILRESA automation, select that automation under
-   **Lights off policy**.
+   List individual lights rather than light groups: tapping button 1 still
+   turns on a listed group's members.
+
+3. For each room, create one automation from **BILRESA room lighting**. Select
+   the room's remotes and, under **Lights off policy**, the automation from
+   step 2.
 
 The hold finds a room's Adaptive Lighting profiles through their devices, so
 assign each profile's device to the room of its lights, and keep each profile
@@ -54,41 +59,56 @@ within one room. In a room without a profile, the hold does nothing.
 
 To change the lights or hours later, edit the list and save.
 
-If you set up an earlier version, remove it: the per-light `template:` entry in
-`configuration.yaml`, or the labels, Schedule helpers and turn-on script. You
-can also delete its old files under `/config/blueprints/template/` or
-`/config/blueprints/script/`.
-
 ## Behavior
 
-- **When a range starts**, the light turns off if it's on, unless Adaptive
-  Lighting marks it as manually controlled, for example after the full-white
-  hold.
-- **During the range**, BILRESA's room-on tap skips the light, along with any
-  Home Assistant light group in the room that contains it. Room-off and the
-  full-white hold still target the whole room, so the hold turns the light on.
-  Holding to resume Adaptive Lighting turns it off again, along with any other
-  room light in its off hours, even manually controlled ones. Otherwise, a
-  light in an Adaptive Lighting profile stays on until you turn it off, and any
-  other light also turns off at its next range start. Turning Adaptive Lighting
-  off doesn't exempt a light.
-- **When the range ends**, nothing turns on.
+### Buttons
 
-Ranges apply every day, can cross midnight, and are checked to the minute. Equal
-**Off from** and **Off until** times mean all day. A light can have more than
-one row. Editing the list doesn't turn anything off until the next range starts.
+- **Tap button 1** to turn the room on, skipping lights in their off hours.
+  **Tap button 2** to turn the whole room off.
+- **Hold button 1** for **full brightness**: the room's lights go to 100% and
+  neutral white (4000 K), and the lights in its Adaptive Lighting profiles stay
+  *overridden* (Adaptive Lighting's "manual control"): Adaptive Lighting leaves
+  each one alone until it turns off or you resume.
+- If a room profile is off or a lit light is overridden, for example after full
+  brightness, holding button 1 **resumes** instead: Adaptive Lighting adjusts
+  the room again, and with a Lights off policy, lights in their off hours turn
+  off, even overridden ones.
+
+Overrides end when Home Assistant restarts, since Adaptive Lighting doesn't
+keep them. Holding button 2 does nothing.
+
+### Off hours
+
+- **When a light's off hours start**, it turns off if it's on, unless it's
+  overridden.
+- **During its off hours**, tapping button 1 skips the light, along with any
+  Home Assistant light group in the room that contains it. Full brightness
+  still turns it on and overrides it, so it stays on until you turn it off or
+  resume. Resuming during its off hours turns it off; otherwise it turns off
+  when they next start, like any light that isn't overridden. A light outside
+  Adaptive Lighting, or in a profile that's off, can't be overridden.
+- **When its off hours end**, nothing turns on.
+
+Off hours apply every day, can cross midnight, and are checked to the minute.
+Equal **Off from** and **Off until** times mean all day. A light can have more
+than one row. Editing the list doesn't turn anything off right away.
+
+On their own, off hours only turn a light off as they start. If Home Assistant
+is restarting or reloading automations then (`upload.nu` reloads them), the
+light is offline, or the start falls in the hour skipped when daylight saving
+time begins, the light stays on until something else turns it off.
 
 Dashboard, voice, scenes and other direct commands bypass the policy. Hue rooms
-and zones aren't checked for members, so if one is in the room, room-on turns it
-on, including any member in its off hours. Turning the Lights off policy
-automation off pauses it: ranges don't start, buttons turn lights on normally,
-and resuming Adaptive Lighting turns nothing off.
+and zones aren't checked for members, so if one is in the room, tapping button
+1 turns it on, including any member in its off hours. Turning the Lights off
+policy automation off pauses it: off hours don't start, tapping button 1 turns
+the whole room on, and resuming turns nothing off.
 
 ## Use the policy from another automation
 
-A future button can turn on a light or room through the policy. Pass exactly one
-of `light` (an entity ID) or `room` (an area ID such as `living_room`, not its
-display name). Anything else stops with an error and turns nothing on:
+Another button or automation can turn a room on through the policy. Pass the
+room's area ID, such as `living_room`, not its display name. Anything else
+stops with an error and turns nothing on:
 
 ```yaml
 - action: automation.trigger
@@ -96,12 +116,14 @@ display name). Anything else stops with an error and turns nothing on:
     entity_id: automation.lights_off_policy  # use your automation's entity ID
   data:
     variables:
-      light: light.shelf
+      room: living_room
 ```
 
 To turn lights off instead, add `enforce: true` to `variables`. The policy then
-turns off the light, or each of the room's lights, that's in its off hours, even
-if it's manually controlled. The resume hold does this for its room.
+turns off the room's lights that are in their off hours, even overridden ones,
+and waits up to 5 seconds for them to report off. Resuming does this for its
+room before Adaptive Lighting takes over, so Adaptive Lighting, which only
+adjusts lights that are on, skips them.
 
 ## Development
 
