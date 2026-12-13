@@ -1,14 +1,15 @@
 blueprint:
   name: BILRESA room lighting
   description: |
-    Tap button 1 to turn the room on and button 2 to turn it off. Hold button 1
-    for full brightness: 100% and neutral white (4000 K), with the room's
-    Adaptive Lighting lights overridden until each one turns off. If a room
-    profile is off or a lit light is overridden, holding instead resumes:
-    Adaptive Lighting takes back the lit lights, and with a Lights off policy,
-    lights in their off hours turn off. Hold button 2 for night light: the
-    room's night lights go red at their lowest brightness, overridden like full
-    brightness, and its other lights turn off.
+    Tap button 1 for the room's normal lighting: its lights turn on, and
+    Adaptive Lighting takes them back, turning paused room profiles back on and
+    clearing overrides. With a Lights off policy, lights in their off hours
+    turn off instead. Tap button 2 to turn the room off. Hold button 1 for full
+    brightness: 100% and neutral white (4000 K), with the room's Adaptive
+    Lighting lights overridden until each one turns off or you tap button 1.
+    Hold button 2 for night light: the room's night lights go red at their
+    lowest brightness, overridden like full brightness, and its other lights
+    turn off.
 
     Use Matter BILRESA dual buttons with their default event entity IDs, which
     end in `_button_1` and `_button_2`, plus any number Home Assistant adds for
@@ -35,9 +36,9 @@ blueprint:
     lights_off_policy:
       name: Lights off policy (optional)
       description: >-
-        Select your "Lights off policy" automation. Tapping button 1 then skips
-        lights in their off hours. Full brightness still turns them on, and
-        resuming turns them off.
+        Select your "Lights off policy" automation. Tapping button 1 then turns
+        lights in their off hours off instead of on. Full brightness still turns
+        them on.
       default: ""
       selector: { entity: { filter: { domain: automation } } }
     night_lights:
@@ -85,9 +86,38 @@ actions:
         {{ expand(integration_entities('adaptive_lighting') | select('in', area_entities(room_id)))
            | selectattr('attributes.configuration', 'defined') | map(attribute='entity_id') | list }}
   - choose:
-      - alias: Tap button 1 to turn the room on
+      - alias: Tap button 1 for the room's normal lighting
         conditions: "{{ trigger.id == 'tap' and button == 1 }}"
         sequence:
+          # First: the policy waits until these lights report off, so Adaptive Lighting, which
+          # only adjusts lights that are on, can't turn them back on.
+          - if: "{{ policy_ok }}"
+            then:
+              - action: automation.trigger
+                target:
+                  entity_id: "{{ policy }}"
+                data:
+                  variables:
+                    room: "{{ room_id }}"
+                    enforce: true
+          - variables:
+              paused: "{{ profiles | select('is_state', 'off') | list }}"
+              # Running profiles with overrides, including on lights that are off or unavailable.
+              holding: "{{ expand(profiles | reject('in', paused)) | selectattr('attributes.manual_control') | map(attribute='entity_id') | list }}"
+          # Turning a profile on, or clearing its overrides, adjusts its lit lights right away.
+          # Before turning the room on, so Adaptive Lighting also adjusts the lights it turns on,
+          # even ones overridden while off.
+          - if: "{{ paused | count > 0 }}"
+            then:
+              - action: switch.turn_on
+                target:
+                  entity_id: "{{ paused }}"
+          - if: "{{ holding | count > 0 }}"
+            then:
+              - action: adaptive_lighting.set_manual_control
+                data:
+                  entity_id: "{{ holding }}"
+                  manual_control: false
           - if: "{{ policy_ok }}"
             then:
               - action: automation.trigger
@@ -112,60 +142,22 @@ actions:
             target:
               area_id: "{{ room_id }}"
 
-      - alias: Hold button 1 for full brightness, or to resume
+      - alias: Hold button 1 for full brightness
         conditions: "{{ trigger.id == 'hold' and button == 1 }}"
         sequence:
           - if: "{{ profiles | count == 0 }}"
             then:
-              - stop: "No Adaptive Lighting profile in this room, or Adaptive Lighting isn't loaded. Assign a profile's device to the room to use the hold."
-          - variables:
-              paused: "{{ profiles | select('is_state', 'off') | list }}"
-              # Running profiles with overrides, including on lights that are off or unavailable.
-              holding: "{{ expand(profiles | reject('in', paused)) | selectattr('attributes.manual_control') | map(attribute='entity_id') | list }}"
-              # Only lit lights' overrides decide what the hold does.
-              overridden: >-
-                {{ holding | map('state_attr', 'manual_control') | sum(start=[])
-                   | select('is_state', 'on') | list }}
-          - if: "{{ paused | count > 0 or overridden | count > 0 }}"
-            then:
-              # First: the policy waits until these lights report off, so Adaptive Lighting, which
-              # only adjusts lights that are on, can't turn them back on.
-              - if: "{{ policy_ok }}"
-                then:
-                  - action: automation.trigger
-                    target:
-                      entity_id: "{{ policy }}"
-                    data:
-                      variables:
-                        room: "{{ room_id }}"
-                        enforce: true
-              # Turning a profile on, or clearing its overrides, adjusts its lit lights right away.
-              - if: "{{ paused | count > 0 }}"
-                then:
-                  - action: switch.turn_on
-                    target:
-                      entity_id: "{{ paused }}"
-              - if: "{{ holding | count > 0 }}"
-                then:
-                  - action: adaptive_lighting.set_manual_control
-                    data:
-                      entity_id: "{{ holding }}"
-                      manual_control: false
-              - if: "{{ policy != '' and not policy_ok }}"
-                then:
-                  - stop: "The selected Lights off policy automation is missing, so off hours were ignored."
-                    error: true
-            else:
-              - action: adaptive_lighting.set_manual_control
-                data:
-                  entity_id: "{{ profiles }}"
-                  manual_control: true
-              - action: light.turn_on
-                target:
-                  area_id: "{{ room_id }}"
-                data:
-                  brightness_pct: 100
-                  color_temp_kelvin: 4000
+              - stop: "No Adaptive Lighting profile in this room, or Adaptive Lighting isn't loaded. Assign a profile's device to the room to use full brightness."
+          - action: adaptive_lighting.set_manual_control
+            data:
+              entity_id: "{{ profiles }}"
+              manual_control: true
+          - action: light.turn_on
+            target:
+              area_id: "{{ room_id }}"
+            data:
+              brightness_pct: 100
+              color_temp_kelvin: 4000
 
       - alias: Hold button 2 for night light
         conditions: "{{ trigger.id == 'hold' and button == 2 and night | count > 0 }}"

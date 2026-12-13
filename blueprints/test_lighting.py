@@ -317,7 +317,11 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
         await self.at("19:00")
         for button in (1, 2):
             await self.press(button)
-        self.assertEqual(self.calls, [("turn_on", [CEILING]), ("turn_off", [ROOM])])
+        # Tapping button 1 also turns off the shelf, in its off hours.
+        self.assertEqual(
+            self.calls,
+            [("turn_off", [SHELF]), ("turn_on", [CEILING]), ("turn_off", [ROOM])],
+        )
         await self.hass.services.async_call(
             "automation", "turn_off", {"entity_id": POLICY}, blocking=True
         )
@@ -341,7 +345,12 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("The selected Lights off policy automation is missing", errors[0])
 
-    async def test_hold_sets_full_brightness(self):
+    async def test_hold_sets_full_brightness_every_time(self):
+        await self.hold()
+        # Even with lit overrides, as after full brightness, or a paused profile.
+        self.set_profile(manual=[SHELF, CEILING])
+        await self.hold()
+        self.set_profile(state="off")
         await self.hold()
         self.assertEqual(
             self.al_calls,
@@ -350,17 +359,20 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
                     "adaptive_lighting.set_manual_control",
                     {"entity_id": [PROFILE], "manual_control": True},
                 )
-            ],
+            ]
+            * 3,
         )
-        self.assertEqual(self.calls, [("turn_on", [ROOM])])
+        self.assertEqual(self.calls, [("turn_on", [ROOM])] * 3)
         self.assertEqual(
-            self.light_data, [{"brightness_pct": 100, "color_temp_kelvin": 4000}]
+            self.light_data, [{"brightness_pct": 100, "color_temp_kelvin": 4000}] * 3
         )
 
-    async def test_hold_resumes_a_paused_profile_or_lit_overrides(self):
+    async def test_tap_button_1_resumes_a_paused_profile_or_overrides(self):
         await self.add_profile("switch.other_profile", "switch.other_adapt_brightness")
+        # Even on a light that's off, as when it was already off for night light.
         self.set_profile(manual=[CEILING])
-        await self.hold()
+        self.hass.states.async_set(CEILING, "off")
+        await self.press(1)
         # The other profile has no overrides, so it's left alone.
         self.assertEqual(
             self.al_calls,
@@ -371,19 +383,17 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
                 )
             ],
         )
+        # Before the room turns on, so Adaptive Lighting adjusts the ceiling as it turns on.
+        self.assertEqual(
+            self.log, ["adaptive_lighting.set_manual_control", "light.turn_on"]
+        )
         self.set_profile(state="off")
-        await self.hold()
+        await self.press(1)
         self.assertEqual(
             self.al_calls[1:], [("switch.turn_on", {"entity_id": [PROFILE]})]
         )
-        self.assertEqual(self.calls, [])
-        # An override on a light that's off doesn't count, so the hold sets full brightness.
-        self.set_profile(manual=[CEILING])
-        self.hass.states.async_set(CEILING, "off")
-        await self.hold()
-        self.assertEqual(self.calls, [("turn_on", [ROOM])])
 
-    async def test_resuming_turns_off_the_rooms_lights_in_their_off_hours(self):
+    async def test_tap_button_1_turns_off_the_rooms_lights_in_their_off_hours(self):
         await self.at("19:00")
         self.set_profile(manual=[SHELF, CEILING])  # e.g. after full brightness
         self.report_delay = 0.05
@@ -392,14 +402,19 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
             [SHELF],
             callback(lambda e: self.log.append(f"{SHELF} {e.data['new_state'].state}")),
         )
-        await self.hold()
+        await self.press(1)
         # Even the overridden shelf. The orb is in another room, and the ceiling's off hours are over.
-        self.assertEqual(self.calls, [("turn_off", [SHELF])])
-        # Adaptive Lighting resumes only once the shelf reports off; it would turn back on a light
+        self.assertEqual(self.calls, [("turn_off", [SHELF]), ("turn_on", [CEILING])])
+        # Adaptive Lighting takes over only once the shelf reports off; it would turn back on a light
         # still reported as on.
         self.assertEqual(
             self.log,
-            ["light.turn_off", f"{SHELF} off", "adaptive_lighting.set_manual_control"],
+            [
+                "light.turn_off",
+                f"{SHELF} off",
+                "adaptive_lighting.set_manual_control",
+                "light.turn_on",
+            ],
         )
         await self.request(room="bedroom", enforce=True)
         self.assertEqual(self.calls[-1], ("turn_off", [ORB]))
@@ -407,8 +422,9 @@ class LightsOffPolicyTest(unittest.IsolatedAsyncioTestCase):
             "automation", "turn_off", {"entity_id": POLICY}, blocking=True
         )
         self.hass.states.async_set(SHELF, "on")
-        await self.hold()
-        self.assertEqual(len(self.calls), 2)  # a paused policy turns nothing off
+        await self.press(1)
+        # A paused policy turns nothing off.
+        self.assertEqual(self.lights("turn_off"), [SHELF, ORB])
 
     async def test_hold_does_nothing_in_a_room_without_a_profile(self):
         devices = device_registry.async_get(self.hass)
