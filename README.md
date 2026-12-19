@@ -6,7 +6,8 @@ Tools for my Home Assistant setup:
   and lights-off hours, with their tests and uploader.
 - [nu-lib-dir/ha/](./nu-lib-dir/ha/mod.nu): the `ha` Nushell module, which
   downloads Home Assistant's logs and reports Matter outages and Thread border
-  router errors.
+  router errors. It draws them as charts with
+  [render-press](https://github.com/maxburs/render-press).
 
 ## Development
 

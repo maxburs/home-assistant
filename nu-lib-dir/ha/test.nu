@@ -11,6 +11,17 @@ if $env.TZ? != 'America/Los_Angeles' {
 }
 
 const HERE = path self .
+
+# Stand-ins for render-press's commands, which `ha` calls to draw: what they
+# were given, instead of a chart. They're defined before `use`, so `ha` sees
+# them, as it sees the real ones when they're loaded first.
+def "render timeline" [--start: string, --end: string, --by: list<string>, --color: string]: list -> record {
+  {timeline: {start: $start, end: $end, by: $by, color: $color}, rows: $in}
+}
+def "render linechart" [--x: string, --y: list<string>, --by: list<string>]: list -> record {
+  {linechart: {x: $x, y: $y, by: $by}, rows: $in}
+}
+
 use $HERE
 
 $env.TESTS_PASSED = 0
@@ -69,13 +80,23 @@ try {
     {time: '2026-11-01 Sun 01:59:59', level: W, module: P-RadioSpinel, message: $caf}
     {time: '2026-11-03 Tue 11:00:00', level: N, module: MeshForwarder, message: 'Failed to send IPv6 UDP msg, error:NoAck, prio:low'}
   ] "ha border-router errors: estimated first run, DST, continuation lines"
-  check (ha border-router errors $border_router_log --daily) [
+  check (ha border-router errors $border_router_log --daily --table) [
     {date: '2026-10-30 Fri', ChannelAccessFailure: 1, NoAck: 0, total: 1}
     {date: '2026-10-31 Sat', ChannelAccessFailure: 0, NoAck: 0, total: 0}
     {date: '2026-11-01 Sun', ChannelAccessFailure: 1, NoAck: 0, total: 1}
     {date: '2026-11-02 Mon', ChannelAccessFailure: 0, NoAck: 0, total: 0}
     {date: '2026-11-03 Tue', ChannelAccessFailure: 0, NoAck: 1, total: 1}
-  ] "ha border-router errors --daily: a column per kind, days without errors"
+  ] "ha border-router errors --daily --table: a column per kind, days without errors"
+  let daily = ha border-router errors $border_router_log --daily
+  check {linechart: $daily.linechart, rows: ($daily.rows | length), errors: ($daily.rows | where errors > 0)} {
+    linechart: {x: day, y: [errors], by: [kind]}
+    rows: 10
+    errors: [
+      {day: '2026-10-30', kind: ChannelAccessFailure, errors: 1}
+      {day: '2026-11-01', kind: ChannelAccessFailure, errors: 1}
+      {day: '2026-11-03', kind: NoAck, errors: 1}
+    ]
+  } "ha border-router errors --daily: a line per kind, a point per day, days without errors too"
   check (ha border-router errors $border_router_log --since '2026-11-01 12:00' | get time) ['2026-11-03 Tue 11:00:00'] "ha border-router errors --since"
 
   # Node 0xa (10) is removed while offline. 0x12 (18) comes back twice; before
@@ -104,46 +125,43 @@ try {
   [{node: 18, name: 'Bedroom lightswitch'}] | to json | save ($workdir | path join matter-nodes.json)
 
   let switch = 'Bedroom lightswitch'
-  check (ha matter disconnects $matter_log) [
+  check (ha matter disconnects $matter_log) {
+    timeline: {start: offline, end: until, by: [device], color: state}
+    rows: [
+      {device: 'node 10', offline: '2026-10-01T10:03:00', until: '2026-10-01T11:00:00', state: offline}
+      {device: $switch, offline: '2026-10-01T12:03:00', until: '2026-10-01T12:30:00', state: offline}
+      {device: $switch, offline: '2026-10-03T08:00:00', until: '2026-10-03T09:00:00', state: offline}
+      {device: 'node 7', offline: '2026-10-04T06:00:00', until: '2026-10-05T12:00:00', state: offline}
+    ]
+  } "ha matter disconnects: a lane per device, outages until online, removed or the log's end, in local time"
+  check (ha matter disconnects $matter_log --table) [
     {node: 10, name: null, last_heard: '2026-10-01 Thu 09:58:19', offline: '2026-10-01 Thu 10:03:00', online: removed, down: 57min}
     {node: 18, name: $switch, last_heard: '2026-10-01 Thu 11:44:22', offline: '2026-10-01 Thu 12:03:00', online: '2026-10-01 Thu 12:30:00', down: 27min}
     {node: 18, name: $switch, last_heard: null, offline: '2026-10-03 Sat 08:00:00', online: '2026-10-03 Sat 09:00:00', down: 1hr}
     {node: 7, name: null, last_heard: '2026-10-04 Sun 05:49:22', offline: '2026-10-04 Sun 06:00:00', online: 'still offline', down: 30hr}
-  ] "ha matter disconnects: names, last heard, removed, still offline"
-  check (ha matter disconnects $matter_log --daily) [
+  ] "ha matter disconnects --table: names, last heard, removed, still offline"
+  check (ha matter disconnects $matter_log --daily --table) [
     {date: '2026-10-01 Thu', 'node 7': 0, 'node 10': 1, 'node 18': 1, total: 2}
     {date: '2026-10-02 Fri', 'node 7': 0, 'node 10': 0, 'node 18': 0, total: 0}
     {date: '2026-10-03 Sat', 'node 7': 0, 'node 10': 0, 'node 18': 1, total: 1}
     {date: '2026-10-04 Sun', 'node 7': 1, 'node 10': 0, 'node 18': 0, total: 1}
     {date: '2026-10-05 Mon', 'node 7': 0, 'node 10': 0, 'node 18': 0, total: 0}
-  ] "ha matter disconnects --daily: a column per node, days without outages"
+  ] "ha matter disconnects --daily --table: a column per node, days without outages"
+  let daily = ha matter disconnects $matter_log --daily
+  check {linechart: $daily.linechart, rows: ($daily.rows | length), outages: ($daily.rows | where outages > 0)} {
+    linechart: {x: day, y: [outages], by: [device]}
+    rows: 15
+    outages: [
+      {day: '2026-10-01', device: 'node 10', outages: 1}
+      {day: '2026-10-01', device: $switch, outages: 1}
+      {day: '2026-10-03', device: $switch, outages: 1}
+      {day: '2026-10-04', device: 'node 7', outages: 1}
+    ]
+  } "ha matter disconnects --daily: a line per device, a point per day, days without outages too"
 
-  let offline_7 = 'offline since 2026-10-04 Sun 06:00:00'
-  let removed_10 = 'removed 2026-10-01 Thu 11:00:00'
-  check (ha matter downtime $matter_log) [
-    {from: '2026-10-01 Thu', to: '2026-10-03 Sat', down: 144min, nodes: [
-      {node: 10, name: null, outages: 1, down: 57min, note: $removed_10}
-      {node: 18, name: $switch, outages: 2, down: 87min, note: null}
-    ]}
-    {from: '2026-10-04 Sun', to: '2026-10-05 Mon', down: 30hr, nodes: [
-      {node: 7, name: null, outages: 1, down: 30hr, note: $offline_7}
-    ]}
-  ] "ha matter downtime: weeks from Sunday, cut to the log, with total downtime"
-
-  # Periods are local days: Sunday, Nov 1, when DST ends, is 25 hours long.
-  # Node 1's outage began on the 31st, so later days count its downtime but
-  # not the outage.
-  let dst_log = $workdir | path join dst.txt
-  [
-    '2026-10-31 12:00:00.000 INFO   ClientNode           server-2-134b.@1:1 is offline'
-    '2026-11-02 12:00:00.000 INFO   ClientNode           server-2-134b.@1:1 is online'
-  ] | str join "\n" | save $dst_log
-  check (ha matter downtime $dst_log --bin 1day | each {|p| {from: $p.from, outages: $p.nodes.0.outages, down: $p.nodes.0.down} }) [
-    {from: '2026-10-31 Sat', outages: 1, down: 12hr}
-    {from: '2026-11-01 Sun', outages: 0, down: 25hr}
-    {from: '2026-11-02 Mon', outages: 0, down: 12hr}
-  ] "ha matter downtime --bin 1day: local days, across a DST change"
-  check (try { ha matter downtime $matter_log --bin 36hr; 'no error' } catch {|e| $e.msg }) '--bin must be a whole number of days' "ha matter downtime --bin: whole days only"
+  # Without render-press's commands loaded, a command fails instead of drawing.
+  let without = ^$nu.current-exe -n -c $"use ($HERE); ha matter disconnects ($matter_log)" | complete
+  check ($without.stderr | str contains "render-press's `render` commands aren't loaded") true "ha matter disconnects: fails without render-press's commands"
 
   # `ha download` saves into its own module's data/, so it runs in a copy of
   # the module, with a stand-in ssh that prints the command it was given, or a

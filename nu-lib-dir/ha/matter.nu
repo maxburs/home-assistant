@@ -20,7 +20,8 @@
 # Matter Server logs in Home Assistant's time zone, like the border router.
 
 use _download.nu [MATTER_LOG NODE_NAMES]
-use _time.nu [TIME_FORMAT DAY_FORMAT count-by-day]
+use _time.nu [TIME_FORMAT count-by-day]
+use _chart.nu [CHART_TIME_FORMAT require-render draw-chart]
 
 const TIME_PATTERN = '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}'
 
@@ -36,22 +37,33 @@ const EVENT_PATTERN = (
   + ')$'
 )
 
-# List outages: when each device was last heard from, went offline, and came
-# back online, and how long it was offline. Reads the downloaded log, or the
-# one at `path`.
+# Draw the outages on a timeline: a lane per device that went offline, and a
+# span from when it did until it came back online, was removed, or the log
+# ends, thin as a line if it was short. With --daily, draw how many began each
+# day, a line per device. With --table, list them instead: when each device
+# was last heard from, went offline, and came back online, and how long it was
+# offline. Reads the downloaded log, or the one at `path`.
 export def disconnects [
   path: path = $MATTER_LOG
   --since: string  # only outages from this local time on, e.g. 2026-10-11 or '2026-10-11 14:30'
-  --daily          # count outages per day, by node, instead of listing them
-]: nothing -> table {
+  --daily          # count outages per day, by device (by node, with --table), instead
+  --table          # return a table instead of drawing a chart
+]: nothing -> any {
+  if not $table { require-render }
   let since = if $since != null { $since | into datetime }
   let log = read-log $path
   let outages = $log.outages | where {|o| $since == null or $o.offline >= $since }
-  if $daily {
+  let first = $since | default $log.start
+  if $daily and $table {
     let rows = $outages | each {|o| {time: $o.offline, column: $"node ($o.node)"} }
     let nodes = $outages | each { $in.node } | uniq | sort | each {|node| $"node ($node)" }
-    count-by-day $rows $nodes ($since | default $log.start) $log.end
-  } else {
+    count-by-day $rows $nodes $first $log.end
+  } else if $daily {
+    let rows = $outages | each {|o| {time: $o.offline, column: (device $log $o.node)} }
+    count-by-day $rows ($rows | get column | uniq) $first $log.end --long
+    | rename day device outages
+    | draw-chart 'No outages.' { render linechart --x day --y [outages] --by [device] }
+  } else if $table {
     $outages | each {|o| {
       node: $o.node
       name: (node-name $log $o.node)
@@ -60,62 +72,20 @@ export def disconnects [
       online: (if $o.online != null { $o.online | format date $TIME_FORMAT } else { $o.unended })
       down: ($o.until - $o.offline | round-minutes)
     } }
+  } else {
+    $outages
+    | each {|o| {
+        device: (device $log $o.node)
+        offline: ($o.offline | format date $CHART_TIME_FORMAT)
+        until: ($o.until | format date $CHART_TIME_FORMAT)
+        state: offline
+      } }
+    | draw-chart 'No outages.' { render timeline --start offline --end until --by [device] --color state }
   }
 }
 
-# Each node's outages and downtime, per period: a row per --bin of time, a week
-# from Sunday to Saturday unless given another number of days, with the total
-# downtime and a table of the nodes that were down then. A node's `outages`
-# are the ones that began in the period, and its `down` is all its time
-# offline then, including from outages that began earlier. `note` says if it's
-# still offline or was removed. The first and last periods only cover
-# what the log does. Reads the downloaded log, or the one at `path`.
-export def downtime [
-  path: path = $MATTER_LOG
-  --bin: duration = 1wk  # each period's length, in whole days, starting on Sundays
-]: nothing -> table {
-  let days = $bin / 1day
-  if $days < 1 or $days != ($days | math floor) {
-    error make {
-      msg: "--bin must be a whole number of days"
-      label: {text: "e.g. 1day or 2wk", span: (metadata $bin).span}
-    }
-  }
-  let log = read-log $path
-  periods $log.start $log.end ($days | into int) | each {|p|
-    let nodes = nodes-down $log.outages $p.from $p.to | each {|node|
-      let d = node-downtime $log.outages $node $p.from $p.to
-      {node: $node, name: (node-name $log $node), outages: $d.outages, down: $d.down, note: (node-note $log $node)}
-    }
-    {
-      from: ($p.from | format date $DAY_FORMAT)
-      to: ($p.to - 1ns | format date $DAY_FORMAT)
-      down: ($nodes | reduce --fold 0sec {|n, total| $total + $n.down })
-      nodes: $nodes
-    }
-  }
-}
-
-# Periods of `days` days, each starting at midnight on a Sunday or every
-# `days` days after one, covering `start` to `end`. The first and last are cut
-# short to fit.
-def periods [start: datetime, end: datetime, days: int]: nothing -> table {
-  # Stepping whole days from noon, a DST change can't move the date.
-  let noon = $start | format date '%Y-%m-%d 12:00:00' | into datetime
-  let sunday = $noon - (($start | format date '%w' | into int) * 1day) | format date '%Y-%m-%d'
-  let past_end = ($end | format date '%Y-%m-%d 12:00:00' | into datetime) + ($days * 1day) | format date '%Y-%m-%d'
-  seq date --begin-date $sunday --end-date $past_end --increment $days
-  | each { into datetime }
-  | window 2
-  | where {|w| $w.0 < $end and $w.1 > $start }
-  | each {|w| {
-      from: (if $w.0 > $start { $w.0 } else { $start })
-      to: (if $w.1 < $end { $w.1 } else { $end })
-    } }
-}
-
-# The log's outages, in order, the nodes removed, their names (if downloaded),
-# and when the log starts and ends.
+# The log's outages, in order, the nodes' names (if downloaded), and when the
+# log starts and ends.
 def read-log [path: path]: nothing -> record {
   let lines = open --raw $path | lines | ansi strip
   let times = $lines | where $it =~ $TIME_PATTERN
@@ -129,12 +99,6 @@ def read-log [path: path]: nothing -> record {
     start: ($times | first | str substring 0..22 | into datetime)
     end: $end
     outages: (outages $events $end)
-    removed: (
-      $events
-      | where removed != null
-      | each {|e| {node: ($e.removed | into int --radix 16), time: $e.time} }
-      | uniq-by node
-    )
     names: (if ($names | path exists) { open $names } else { [] })
   }
 }
@@ -208,39 +172,15 @@ def parse-duration [text: string]: nothing -> duration {
   | math sum
 }
 
-# Nodes with an outage between `from` and `to`, in order.
-def nodes-down [outages: table, from: datetime, to: datetime]: nothing -> list<int> {
-  $outages | where {|o| $o.offline < $to and $o.until > $from } | each { $in.node } | uniq | sort
-}
-
-# How many of a node's outages began between `from` and `to`, and how long it
-# was offline then, including outages that began earlier.
-def node-downtime [outages: table, node: int, from: datetime, to: datetime]: nothing -> record {
-  let mine = $outages | where node == $node
-  {
-    outages: ($mine | where offline >= $from and offline < $to | length)
-    down: ($mine | reduce --fold 0sec {|o, total|
-      let start = if $o.offline > $from { $o.offline } else { $from }
-      let end = if $o.until < $to { $o.until } else { $to }
-      if $end > $start { $total + ($end - $start) } else { $total }
-    } | round-minutes)
-  }
-}
-
 # A node's name in Home Assistant, if known.
 def node-name [log: record, node: int]: nothing -> oneof<string, nothing> {
   $log.names | where node == $node | get -o 0.name
 }
 
-# Whether a node is still offline when the log ends, or was removed.
-def node-note [log: record, node: int]: nothing -> oneof<string, nothing> {
-  let unended = $log.outages | where node == $node and unended == 'still offline'
-  let removed = $log.removed | where node == $node
-  if ($unended | is-not-empty) {
-    $"offline since (($unended | first).offline | format date $TIME_FORMAT)"
-  } else if ($removed | is-not-empty) {
-    $"removed (($removed | first).time | format date $TIME_FORMAT)"
-  }
+# What a chart calls a node: its name in Home Assistant, or else `node <ID>`.
+# A device paired again keeps its name, so its nodes share a lane or line.
+def device [log: record, node: int]: nothing -> string {
+  node-name $log $node | default $"node ($node)"
 }
 
 def round-minutes []: duration -> duration {

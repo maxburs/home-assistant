@@ -10,6 +10,7 @@
 
 use _download.nu [BORDER_ROUTER_LOG]
 use _time.nu [TIME_FORMAT count-by-day]
+use _chart.nu [require-render draw-chart]
 
 # A full timestamp, or an otbr-agent line: uptime, level, module (padded with
 # dashes), and message.
@@ -28,12 +29,15 @@ const ERROR_PATTERN = '(?i)fail|error'
 const KIND_PATTERN = '(?:error:|failed: )(?<kind>\w+)'
 
 # List the border router's errors with their local times, from the downloaded
-# log or the one at `path`.
+# log or the one at `path`. With --daily, draw how many there were each day,
+# a line per kind.
 export def errors [
   path: path = $BORDER_ROUTER_LOG
   --since: string  # only errors from this local time on, e.g. 2026-10-10 or '2026-10-10 18:00'
   --daily          # count errors per day, by kind, instead of listing them
-]: nothing -> table {
+  --table          # with --daily, return a table instead of drawing a chart
+]: nothing -> any {
+  if $daily and not $table { require-render }
   let since = if $since != null { $since | into datetime }
   let lines = parse-log $path
   let runs = agent-runs $lines (ls $path | get 0.modified)
@@ -68,7 +72,15 @@ export def errors [
     # The most common kinds first, but 'other' last.
     let kinds = $rows | each { $in.column } | uniq --count | sort-by count --reverse | each { $in.value }
     let kinds = ($kinds | where $it != 'other') ++ ($kinds | where $it == 'other')
-    count-by-day $rows $kinds ($since | default ($timed | first).time) ($timed | last).time
+    let first = $since | default ($timed | first).time
+    let last = ($timed | last).time
+    if $table {
+      count-by-day $rows $kinds $first $last
+    } else {
+      count-by-day $rows $kinds $first $last --long
+      | rename day kind errors
+      | draw-chart 'No errors.' { render linechart --x day --y [errors] --by [kind] }
+    }
   } else {
     $errors | select time level module message | update time { format date $TIME_FORMAT }
   }
